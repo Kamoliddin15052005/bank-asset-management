@@ -1,0 +1,86 @@
+stages:
+  - test
+  - build
+  - deploy
+
+variables:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "20"
+
+# ─────────────────────────────────────────
+# BACKEND TESTS
+# ─────────────────────────────────────────
+backend:test:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - cd backend
+    - pip install -r requirements.txt --quiet
+    - python -c "
+from database import engine, Base
+import models
+Base.metadata.create_all(bind=engine)
+print('✅ DB OK')
+from routers import assets, employees, analytics
+print('✅ Routers OK')
+import main
+print('✅ App OK')
+"
+  only:
+    - main
+    - merge_requests
+
+# ─────────────────────────────────────────
+# FRONTEND BUILD TEST
+# ─────────────────────────────────────────
+frontend:build:
+  stage: build
+  image: node:20-alpine
+  script:
+    - cd frontend
+    - npm ci
+    - npm run build
+  artifacts:
+    paths:
+      - frontend/dist/
+    expire_in: 1 hour
+  only:
+    - main
+    - merge_requests
+
+# ─────────────────────────────────────────
+# DOCKER BUILD (main branch only)
+# ─────────────────────────────────────────
+docker:backend:
+  stage: build
+  image: docker:24
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - docker build -t $CI_REGISTRY_IMAGE/backend:$CI_COMMIT_SHORT_SHA ./backend
+    - docker build -t $CI_REGISTRY_IMAGE/backend:latest ./backend
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" "$CI_REGISTRY" --password-stdin
+    - docker push $CI_REGISTRY_IMAGE/backend:$CI_COMMIT_SHORT_SHA
+    - docker push $CI_REGISTRY_IMAGE/backend:latest
+  only:
+    - main
+  when: manual
+
+docker:frontend:
+  stage: build
+  image: docker:24
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - docker build -t $CI_REGISTRY_IMAGE/frontend:$CI_COMMIT_SHORT_SHA ./frontend
+    - docker build -t $CI_REGISTRY_IMAGE/frontend:latest ./frontend
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" "$CI_REGISTRY" --password-stdin
+    - docker push $CI_REGISTRY_IMAGE/frontend:$CI_COMMIT_SHORT_SHA
+    - docker push $CI_REGISTRY_IMAGE/frontend:latest
+  only:
+    - main
+  when: manual
